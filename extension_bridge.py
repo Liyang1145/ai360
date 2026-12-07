@@ -82,8 +82,8 @@ _LABELS = {
     "openssh_private_key": "OpenSSH 私钥", "github_pat": "GitHub 令牌",
     "github_fine_grained_pat": "GitHub 细粒度令牌", "github_oauth_token": "GitHub OAuth 令牌",
     "github_app_user_token": "GitHub 应用用户令牌", "github_refresh_token": "GitHub 刷新令牌",
-    "github_app_installation_token": "GitHub 应用安装令牌", "contact_phone": "手机号字段",
-    "contact_email": "邮箱字段", "resident_id_field": "身份证号字段",
+    "github_app_installation_token": "GitHub 应用安装令牌", "contact_phone": "手机号",
+    "contact_email": "邮箱地址", "resident_id_field": "身份证号",
     "python_function_source": "Python 源代码", "synthetic_restricted": "受限标记内容",
     "cloud_api_key": "云平台或 AI 服务密钥",
 }
