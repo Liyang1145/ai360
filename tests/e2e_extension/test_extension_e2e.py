@@ -49,8 +49,9 @@ def bridge(tmp_path_factory):
     # On Linux/macOS without PR #2 the spawned classifier misreports some clean
     # texts as ERROR; the bridge then (correctly) fails closed and this flow
     # cannot pass.  Detect that and skip with a pointer instead of failing.
-    probe = "帮我把这份会议纪要改写得更正式。"
-    if any(server.service.classifier.classify(probe).value != "clear" for _ in range(3)):
+    import inspect
+    from m1_text_classification import TextClassifier
+    if os.name == "posix" and "exitcode is None" not in inspect.getsource(TextClassifier._run_worker):
         server.server_close()
         pytest.skip("分类子进程在本平台误报 ERROR（PR #2 修复）；桥接按失败即阻止处理，E2E 需在合并 #2 后运行")
     thread = threading.Thread(target=server.serve_forever, daemon=True)

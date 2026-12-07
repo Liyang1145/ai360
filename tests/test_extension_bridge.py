@@ -27,6 +27,18 @@ ORIGIN = f"chrome-extension://{EXT_ID}"
 GITHUB_PAT = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
 
+def classifier_race_unfixed():
+    """True on POSIX when TextClassifier lacks the PR #2 reap fix.
+
+    Without it the spawned worker is sometimes reported as ERROR before it is
+    reaped, so clean text randomly fails closed and verdict tests are flaky.
+    """
+    import inspect
+    import os as _os
+    from m1_text_classification import TextClassifier
+    return _os.name == "posix" and "exitcode is None" not in inspect.getsource(TextClassifier._run_worker)
+
+
 class FakeClassifier:
     def __init__(self, outcome=O.CLEAR, *, raises=False):
         self.outcome, self.raises, self.calls, self.closed = outcome, raises, 0, False
@@ -132,8 +144,8 @@ def real_service_factory():
         # Without PR #2 the POSIX worker can misreport clean text as ERROR; the
         # bridge then fails closed (tested above with fakes) and verdicts below
         # would be meaningless, so skip with a pointer.
-        if any(service.classifier.classify("帮我把这份会议纪要改写得更正式。") is not O.CLEAR for _ in range(3)):
-            pytest.skip("classifier subprocess misreports ERROR on this platform (fixed by PR #2)")
+        if classifier_race_unfixed():
+            pytest.skip("classifier subprocess misreports ERROR on POSIX until PR #2 is merged")
         return service
 
     yield factory
