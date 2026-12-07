@@ -213,6 +213,9 @@ def test_full_flow(context, bridge, shots):
     ds.screenshot(path=str(shots / "09-deepseek-blocked-dark.png"))
     choose(ds, "cancel")
     assert ds.evaluate("window.sent") == []
+    # Cancel leaves the text in the composer for the employee to edit.
+    assert "定价草案" in ds.input_value("#chat-input")
+    ds.fill("#chat-input", "")
     type_and_enter(ds, "#chat-input", "解释一下什么是向量数据库")
     ds.wait_for_function("window.sent.length === 1", timeout=10000)
 
