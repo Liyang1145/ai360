@@ -207,9 +207,9 @@ class ToolGateway:
             stable_scope(binding.adapter_id, binding.principal_id, binding.source_id),
             operation_id, tool_name, digest, binding.principal_id,
             binding.adapter_id, binding.source_id, self._issuer)
+        handle = object()
         if type(single_use) is not bool:
             raise ValueError("single_use must be a bool")
-        handle = object()
         with self._operations_lock:
             now = self._now()
             if now is None:
