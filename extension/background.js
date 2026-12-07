@@ -58,7 +58,11 @@ async function bump(verdict) {
 async function check(message, siteId) {
   const s = await settings();
   const kind = message.kind;
-  if (!s.token) return V.fallback('unpaired', s.failMode, kind);
+  if (!s.token) {
+    const result = V.fallback('unpaired', s.failMode, kind);
+    await bump(result.verdict);
+    return result;
+  }
   const body = { kind, site: siteId };
   if (kind === 'file') {
     body.filename = String(message.filename || '');

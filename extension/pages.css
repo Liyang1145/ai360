@@ -19,6 +19,6 @@ button:focus-visible, input:focus-visible { outline: 3px solid #f59e0b; outline-
 .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
 fieldset { border: 0; margin: 0; padding: 0; } legend { font-weight: 600; margin-bottom: 6px; }
 fieldset label { display: flex; gap: 8px; align-items: baseline; }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; } dt { color: var(--muted); } dd { margin: 0; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; } dt { color: var(--muted); white-space: nowrap; } dd { overflow-wrap: anywhere; } dd { margin: 0; }
 .popup main { width: 340px; padding: 14px 16px 16px; }
 .popup section { padding: 12px; }

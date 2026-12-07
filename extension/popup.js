@@ -6,7 +6,8 @@ async function render() {
   let tabHost = '';
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    tabHost = tab && tab.url ? new URL(tab.url).hostname : '';
+    const url = tab && tab.url ? new URL(tab.url) : null;
+    tabHost = url && (url.protocol === 'https:' || url.protocol === 'http:') ? url.hostname : '';
   } catch (_) { tabHost = ''; }
   const site = tabHost ? self.AI360_CONFIG.siteForHost(tabHost) : null;
   $('#site').textContent = site ? `${site.name}（已受保护）` : (tabHost ? `${tabHost}（不在名单内，未检查）` : '—');

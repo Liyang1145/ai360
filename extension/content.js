@@ -176,8 +176,9 @@
         children.push(el('p', { text: '脱敏版本预览：' }), el('pre', { 'data-ai360': 'preview', text: result.redacted }));
       }
       children.push(el('div', { class: 'row' }, buttons));
+      const audited = typeof result.request_id === 'string';
       const note = result.mode === 'warn'
-        ? '演示模式：命中规则时允许继续，检查结果已写入本机审计。正式部署请使用阻止模式。'
+        ? `演示模式：允许继续。${audited ? '本次检查结果已写入本机审计。' : '本机服务不可用，本次未写入审计。'}正式部署请使用阻止模式。`
         : '检查只在本机进行，内容不会上传到 ai360 以外的地方。原文与命中的内容不会被保存。';
       children.push(el('p', { class: 'note', text: note }));
       const box = el('div', {
