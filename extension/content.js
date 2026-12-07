@@ -162,7 +162,8 @@
         resolve(choice);
       };
       const buttons = options.map((id) => {
-        const [label, cls] = LABELS[id];
+        let [label, cls] = LABELS[id];
+        if (id === 'cancel' && options.length === 1) label = '知道了';
         const button = el('button', { type: 'button', class: cls, 'data-ai360-choice': id, text: label });
         button.addEventListener('click', () => close(id));
         return button;
@@ -203,8 +204,9 @@
 
   /** 统一处置：返回 {go: boolean, text?: string}。 */
   async function decide(kind, message) {
-    const result = await ask({ kind, ...message });
+    let result = await ask({ kind, ...message });
     if (result.verdict === 'allow') return { go: true };
+    if (kind === 'file' && message.filename) result = { ...result, reason: `「${message.filename}」${result.reason}` };
     const choice = await dialog(result, kind);
     if (choice === 'use_redacted') return { go: true, text: result.redacted, redacted: true };
     if (choice === 'continue' && result.mode === 'warn') return { go: true };
