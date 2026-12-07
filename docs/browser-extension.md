@@ -171,7 +171,7 @@ pip install playwright && python -m playwright install chromium
 AI360_EXT_SHOTS=shots/ext python -m pytest tests/e2e_extension -q
 ```
 
-- `test_extension_bridge.py`：Host/Origin 校验、无 CORS、配对码一次性/过期/作废、令牌校验与解除配对、令牌只存哈希、体积/长度/频率上限、分类器与审计库故障时阻止、演示模式、真实分类器的判定与审计行、数据库中不含原文、扩展包一致性与“无远程代码”检查。
-- `test_extension_js.py`：用 node 测 `verdict.js`（任何异常回答都按阻止处理，只有 warn 才出现“仍然继续”）和 `config.js`（主机名精确匹配）。没有 node 时跳过。
+- `tests/test_extension_bridge.py`：Host/Origin 校验、无 CORS、配对码一次性/过期/作废、令牌校验与解除配对、令牌只存哈希、体积/长度/频率上限、分类器与审计库故障时阻止、演示模式、真实分类器的判定与审计行、数据库中不含原文、扩展包一致性与“无远程代码”检查。
+- `tests/test_extension_js.py`：用 node 测 `verdict.js`（任何异常回答都按阻止处理，只有 warn 才出现“仍然继续”）和 `config.js`（主机名精确匹配）。没有 node 时跳过。
 - `tests/e2e_extension/`：在无头 Chromium 里加载**真实的未打包扩展**，用 Playwright 把 `https://chatgpt.com/`、`https://chat.deepseek.com/` 拦截到本地替身页面（DOM 按 `config.js` 的选择器构造，**不会访问真实网站**），连接真实桥接服务，走完：未配对阻止 → 设置页配对 → 弹窗状态 → 正常发送 → 令牌建议脱敏并替换 → 发送按钮取消 → 粘贴源代码阻止 → 正常粘贴 → CSV 附件阻止、TXT 附件放行 → 第二站点深色模式阻止 → 审计库不含原文 → 桥接停止后阻止 → 切换为“仅提醒”后可继续。未合并 #2 的 Linux/macOS 上，分类器会误报，该用例自动跳过并说明原因。
 - 替身页面只能证明扩展逻辑在与配置一致的 DOM 上可用，**不能证明真实站点上的选择器仍然有效**。
