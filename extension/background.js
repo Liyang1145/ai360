@@ -163,3 +163,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     ? V.fallback('extension_error', 'enforce', message.kind) : { ok: false, reason: '扩展内部错误。' }));
   return true;
 });
+
+// 首次安装时打开设置页，引导员工配对。
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details.reason === 'install') chrome.runtime.openOptionsPage();
+});
