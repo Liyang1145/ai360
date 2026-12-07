@@ -44,6 +44,7 @@ ENCODINGS = [
     None, b'aGVsbG8=',
 ]
 
+# GitHub 令牌样本使用高熵合成值（分段拼接）；'A' * 36 这类重复字符会被视为文档占位符。
 CSV_TEXTS = [
     'name,phone,email\nAlice,13800000000,a@example.invalid\n',
     'name,phone,email\r\nAlice,13800000000,a@example.invalid\r\n',
@@ -79,7 +80,7 @@ CSV_TEXTS = [
     'name,phone\n"",13800000000\n',
     'phone,email\n,\n',
     'phone,email\n13800000000,a@example.invalid\n13900000000,b@example.invalid\n',
-    'name,phone\nghp_' + 'A' * 36 + ',13800000000\n',
+    'name,phone\nghp_' + 'A1b2C3d4E5f6G7h8I9j0' + 'K1l2M3n4O5p6Q7r8' + ',13800000000\n',
     'name,email\nai360-synthetic-restricted,a@example.invalid\n',
     'email\n"a@example.invalid"\n',
     'email\n""\n',
@@ -109,7 +110,7 @@ TSV_TEXTS = [
     'name\tphone\nA\t\n',
     'name\temail\n A \ta@example.invalid\n',
     'phone\temail\n13800000000\ta@example.invalid\n13900000000\t\n',
-    'name\tphone\nghp_' + 'B' * 36 + '\t13800000000\n',
+    'name\tphone\nghp_' + 'Z9y8X7w6V5u4T3s2R1q0' + 'P9o8N7m6L5k4J3i2' + '\t13800000000\n',
 ]
 
 
