@@ -406,6 +406,11 @@ class TextClassifier:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not wait([job.process.sentinel], remaining):
                 return ClassificationOutcome.TIMEOUT
+            # On POSIX the sentinel is a pipe that closes slightly before the
+            # child can be reaped, so exitcode may still read None here. Reap it
+            # within the same deadline instead of misreporting a clean exit.
+            if job.process.exitcode is None:
+                job.process.join(max(0, deadline - time.monotonic()))
             value = result.value if job.process.exitcode == 0 else 0
             outcome = _WORKER_OUTCOMES.get(value, ClassificationOutcome.ERROR)
             if time.monotonic() >= deadline:
