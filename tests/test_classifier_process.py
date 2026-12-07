@@ -28,7 +28,9 @@ def classify(classifier, text):
     ("我的电话是13812345678", O.CONTACT_PHONE),
     ("身份证 11010519491231002X", O.RESIDENT_ID_FIELD),
     ("AKIAIOSFODNN7EXAMPLE", O.CLOUD_API_KEY),
-    ("ghp_" + "A" * 36, O.GITHUB_PAT),
+    # High-entropy synthetic body; a repeated-character body such as
+    # "A" * 36 is a documentation placeholder, not a token.
+    ("ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8", O.GITHUB_PAT),
 ])
 def test_classify(classifier, text, expected):
     assert classify(classifier, text) is expected
