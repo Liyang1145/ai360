@@ -109,10 +109,6 @@ let exiting=false, overviewDetail, blockReview;
 let loaded=[];
 const LABELS={
   decision:{allow:'允许',deny:'拒绝',review:'需审核',restrict:'受限'},
-  category:{clear:'未发现敏感内容',restricted:'受限内容',pkcs8_private_key:'PKCS#8 私钥',rsa_private_key:'RSA 私钥',ec_private_key:'EC 私钥',openssh_private_key:'OpenSSH 私钥',
-    github_pat:'GitHub 个人令牌',github_fine_grained_pat:'GitHub 细粒度令牌',github_oauth_token:'GitHub OAuth 令牌',github_app_user_token:'GitHub App 用户令牌',github_refresh_token:'GitHub 刷新令牌',github_app_installation_token:'GitHub App 安装令牌',
-    cloud_api_key:'云平台/AI 密钥',contact_phone:'联系人手机号',contact_email:'联系人邮箱',resident_id_field:'居民身份证号',python_function_source:'Python 源代码',
-    timeout:'检测超时',unavailable:'检测不可用',error:'检测出错',indeterminate:'无法判定'},
   action:{submit_text:'发送文本',submit_attachment:'发送附件',DECIDED:'决策',EXECUTION_CLAIMED:'执行申领',SUCCEEDED:'执行成功',FAILED:'执行失败',UNKNOWN:'结果未知',RECOVERED_UNKNOWN:'恢复后结果未知',OPERATION_DUPLICATE:'重复请求',OPERATION_CONFLICT:'操作冲突'},
 };
 function label(group,value){
@@ -213,8 +209,8 @@ async function show(more=false){
           badge.textContent=label('decision',item[key]);
           badge.title=item[key];
           cell.append(badge);
-        }else if(key==='action'||key==='source'){
-          cell.textContent=label(key==='action'?'action':'category',item[key]);
+        }else if(key==='action'){
+          cell.textContent=label('action',item[key]);
           if(cell.textContent!==item[key])cell.title=item[key];
         }else{
           cell.textContent=item[key];
