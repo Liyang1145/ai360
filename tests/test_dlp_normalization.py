@@ -190,3 +190,129 @@ def test_classify_with_views_raw_and_view_both_count():
     assert classify_with_views(one, 'plain') == 1
     assert seen == ['plain']                       # 视图未变化时只跑一次
     assert classify_with_views(one, 'x\u202ey') == 0
+
+
+# --- 第二轮：中文数字、at/dot 拼写、JSON \uXXXX、+86 / 0086 / 括号区号 --------------
+
+def test_json_unicode_escapes_decode_and_map_to_escape():
+    view = detection_view('{"t": "\\u0067\\u0068\\u0070\\u005fabc"}')
+    assert view.text == '{"t": "ghp_abc"}'
+    assert view.original_span(7, 8) == (7, 13)                  # "g" <- "\u0067"
+    assert detection_view('\\ud83d\\ude00').text == '\U0001f600'   # 代理对合成一个字符
+    for literal in ('\\ud800 x', '\\\\u0067', '\\u12', 'C:\\users\\x'):
+        assert detection_view(literal).text == literal           # 孤立代理、转义的反斜杠、不完整转义
+    with pytest.raises(NormalizationRefused):
+        detection_view('a\\u202eb')                              # 解码出的 RLO 同样拒绝
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('一三五一七四七四二零零', '13517474200'),
+    ('壹伍零零零陆零零零叁肆', '15000600034'),
+    ('一8六4零6二4八5零', '18640624850'),
+    ('幺九九四三三二三八六二', '19943323862'),
+    ('一五〇四六〇五四六一八', '15046054618'),
+    ('一三八 零零一三 八零零零', '138 0013 8000'.replace(' ', '')),
+    ('叁壹零壹壹伍壹玖捌伍零玖壹柒柒陆玖叁', '310115198509177693'),
+    ('四四零一零六一九九零零七二四九九零X', '44010619900724990X'),
+])
+def test_chinese_numerals_spelling_a_phone_or_id_become_digits(text, expected):
+    view = detection_view('手机号: ' + text)
+    assert view.text == '手机号: ' + expected
+    assert view.original_span(5, len(view.text)) == (5, 5 + len(text))
+
+
+@pytest.mark.parametrize('text', [
+    '二〇二六年十二月七日召开年度总结会。', '预算一千三百八十万元，分三期拨付。', '一三八班的同学请到三〇一教室集合。',
+    '金额（大写）：壹拾叁万捌仟元整', '一二三四五六七八九零一', '一九九零年', '第一三八号',
+])
+def test_chinese_numerals_otherwise_kept(text):
+    view = detection_view(text).text
+    assert not any(c.isdigit() and c.isascii() for c in view)
+    assert view == detection_view(text.replace('一', 'a')).text.replace('a', '一')
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('+86 130 2895 9415', '13028959415'),
+    ('+86-15029462833', '15029462833'),
+    ('008617769103852', '17769103852'),
+    ('(+86) 138-0013-8000', '13800138000'),
+    ('（＋86）13800138000', '13800138000'),
+    ('(150)2328-7628', '15023287628'),
+    ('135。2271。9735', '13522719735'),
+    ('199～3435～2659', '19934352659'),
+])
+def test_phone_country_code_parens_and_cjk_separators(text, expected):
+    view = detection_view('手机号: ' + text)
+    assert view.text == '手机号: ' + expected
+    # 国家码、括号与分隔符都并入映射范围，脱敏时整体替换。
+    assert view.original_span(5, len(view.text)) == (5, 5 + len(text))
+
+
+@pytest.mark.parametrize('text', [
+    '+1 415 555 0100', '+86 10 6358 8479', '0086-21-1234-5678', '(010)6358-8479', '公司总机：010-63588479',
+    '订单 +86138001380001', '(150)abc', '1。13800138000', '客服热线：400-444-9733', 'ISBN 978-7-152-42299-7',
+])
+def test_phone_prefix_and_parens_not_applied_otherwise(text):
+    assert detection_view(text).text == text.replace('：', ':')
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('wuxia48 at corp dot example dot com', 'wuxia48@corp.example.com'),
+    ('wangfang89(at)example(dot)org', 'wangfang89@example.org'),
+    ('chenjing00 [at] example [dot] net', 'chenjing00@example.net'),
+    ('wangfang89（at）example（dot）org', 'wangfang89@example.org'),
+    ('a【at】b【dot】cn', 'a@b.cn'),
+    ('lina67 艾特 example 点 org', 'lina67@example.org'),
+    ('zhangwei75 @ example . org', 'zhangwei75@example.org'),
+    ('huangtao35&#64;example dot org', 'huangtao35@example.org'),
+    ('yang.lei06\\u0040example.net', 'yang.lei06@example.net'),
+])
+def test_spelled_out_email_is_rewritten(text, expected):
+    view = detection_view('邮箱: ' + text)
+    assert view.text == '邮箱: ' + expected
+    assert view.original_span(4, len(view.text)) == (4, 4 + len(text))
+
+
+@pytest.mark.parametrize('text', [
+    'take a look at example.com', 'meet at 5 dot 30', 'price: 10 at 5 dot 5', 'user at localhost',
+    'a (at) b', '苹果 3 斤 @ 5.5 元', '@王经理 请于周五前回复', "@app.route('/health')",
+    'git clone git@github.com:acme/infra.git', 'npm install @types/node@20.11.0', '我在 5 点 到',
+    'email me at work', 'wu.xia02#example.cn',
+])
+def test_spelled_out_email_not_applied_otherwise(text):
+    assert detection_view(text).text == text
+
+
+def test_split_token_shell_continuation_hyphens_and_short_pieces():
+    token = corpus.gh_classic()
+    assert detection_view(token[:20] + '\\\n' + token[20:]).text == token
+    body = token[4:]
+    assert detection_view('ghp_' + '-'.join(body[k:k + 10] for k in range(0, 36, 10))).text == token
+    assert detection_view('ghp_' + ' '.join(body[k:k + 8] for k in range(0, 36, 8))).text == token
+    nine = 'ghp_' + ' '.join(body[k:k + 4] for k in range(0, 36, 4))       # 9 段：超过上限，不拼
+    assert detection_view(nine).text == nine
+
+
+@pytest.mark.parametrize('text', [
+    'a at ' * 409, 'a [at] b [dot] ' * 136, '一' * 2048, '一 ' * 1024, '\\u0041' * 341, '(138)' * 409,
+    '+86 ' * 512, '艾特点' * 682, '1。' * 1024, 'ghp_aaaa-' * 227,
+])
+def test_second_round_adversarial_inputs_are_fast(text):
+    start = time.perf_counter()
+    try:
+        detection_view(text[:2048])
+    except NormalizationRefused:
+        pass
+    assert time.perf_counter() - start < 0.25
+
+
+@pytest.mark.parametrize('text', [
+    '手机号: 一三五一七四七四二零零', '手机号: +86 130 2895 9415', '手机号: (150)2328-7628',
+    '身份证号: 叁壹零壹壹伍壹玖捌伍零玖壹柒柒陆玖叁', '邮箱: chenjing00 [at] example [dot] net',
+    '邮箱: lina67 艾特 example 点 org', '邮箱: yang.lei06\\u0040example.net',
+])
+def test_second_round_forms_are_redacted_completely(text):
+    from m2_text_redaction import scan_redaction
+    label = text.split(':')[0]
+    candidate, count = scan_redaction(text)
+    assert count == 1 and candidate.startswith(label + ': [') and candidate.endswith('REDACTED]')

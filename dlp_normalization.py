@@ -35,18 +35,37 @@ Decisions (see also docs in the PR):
   characters is replaced by its decoding only when it decodes to strictly valid
   UTF-8 that is entirely printable text. Random binary (hashes, DER key bodies,
   images) is left alone, and nothing inside PEM armor is ever decoded, so
-  existing key-block detection is unchanged. Hex, ROT13, Chinese numerals and
-  "at/dot" spelling are deliberately out of scope (high false-positive rate,
-  no bounded canonical form).
+  existing key-block detection is unchanged. Hex and ROT13 are deliberately
+  out of scope (high false-positive rate, no bounded canonical form).
+* Decode, bounded: JSON ``\\uXXXX`` escape runs (surrogate pairs combined, a
+  lone surrogate or an escaped backslash leaves the run alone), in the same
+  bounded rounds as entities and percent-encoding.
 * Rejoin, narrowly: digit groups separated by short runs of spaces, dashes,
   dots, slashes, middle dots, ``、`` or commas are joined only when the joined
   run has the exact length of a mainland mobile number (11 digits) or resident
   ID (18 characters) *and* the grouping looks like a deliberate split (every
   group >= 3 digits, or >= 2 for IDs, or every group a single digit); thousands
   grouping (``13,800,138,000``) is never joined.
+* Chinese numerals, narrowly: digit-by-digit numerals (一三八…, 壹贰叁…, 〇, 幺),
+  alone or mixed with ASCII digits, become digits only when the run then spells
+  exactly one mobile number or resident ID under the same grouping rules as
+  the digit join. Positional numerals (十百千万) never take part, so dates and
+  amounts stay as written.
+* Phone formats: ``~``, ``～`` and ``。`` also separate digit groups; a leading
+  ``(150)`` group joins; a ``+86`` / ``0086`` / ``(+86)`` prefix in front of an
+  eleven-digit mobile number is folded into the number's first digit, so
+  redaction replaces the prefix too. Landlines and other countries are left.
+* Spelled-out e-mail: ``a at b dot com``, ``a(at)b(dot)com``, ``a [at] b [dot] com``,
+  ``（at）``/``【at】``, ``a 艾特 b 点 com`` and ``a @ b . com`` are rewritten to
+  ``a@b.com`` only when the whole run spells one address ending in an
+  alphabetic TLD; a bare word ``at`` additionally needs a spelled ``dot`` /
+  ``点`` / bracketed dot, so prose such as "look at example.com" is kept.
 * Rejoin, narrowly: a known token prefix (``ghp_`` ... ``github_pat_``,
   ``AKIA``/``ASIA``, ``AIza``) whose body is split by whitespace or line breaks
-  is rejoined when the pieces add up to exactly the format's body length.
+  is rejoined when the pieces add up to exactly the format's body length
+  (at most six pieces of four or more characters; gaps are blanks, line
+  breaks, a shell ``\\`` line continuation, or a hyphen when the body alphabet
+  has none).
 * PEM armor: markers are matched case-insensitively with flexible spacing and
   rewritten canonically; single-line, JSON-escaped (``\\n``, ``\\/``) and
   ``"..."``-embedded blocks are re-split into lines so the existing strict block
@@ -274,6 +293,34 @@ def _decode_percent(match, _text):
     return pieces if char_start == match.end() else None
 
 
+_JSON_UNICODE_RUN = re.compile(r'(?<!\\)(?:\\u[0-9A-Fa-f]{4})+')
+
+
+def _decode_json_unicode(match, _text):
+    """Decode a run of JSON ``\\uXXXX`` escapes; each character maps to its own escape(s).
+
+    Surrogate pairs become one character mapped to both escapes; a lone
+    surrogate leaves the whole run untouched. An escape preceded by a backslash
+    (``\\\\u0067``, an escaped backslash) is literal text and is not decoded.
+    """
+    run, base = match.group(0), match.start()
+    units = [int(run[k + 2:k + 6], 16) for k in range(0, len(run), 6)]
+    pieces = []
+    k = 0
+    while k < len(units):
+        unit = units[k]
+        low, high = base + 6 * k, base + 6 * k + 6
+        if 0xD800 <= unit <= 0xDBFF and k + 1 < len(units) and 0xDC00 <= units[k + 1] <= 0xDFFF:
+            pieces.append((chr(0x10000 + ((unit - 0xD800) << 10) + (units[k + 1] - 0xDC00)), low, high + 6))
+            k += 2
+            continue
+        if 0xD800 <= unit <= 0xDFFF:
+            return None
+        pieces.append((chr(unit), low, high))
+        k += 1
+    return pieces
+
+
 _ARMOR_BEGIN = re.compile(
     r'(?<!-)-{3,}[ \t]*BEGIN[ \t]+((?:[A-Z0-9]+[ \t]+){0,4}?PRIVATE[ \t]+KEY(?:[ \t]+BLOCK)?)[ \t]*-{3,}',
     re.IGNORECASE | re.ASCII)
@@ -393,10 +440,12 @@ def _rewrite_body(out, builder, text, low, high):
     out.add('\n', position, position)
 
 
-_SEP_CLASS = r'[ \t\-./,_|\u00b7\u30fb\u3001]'
-_DIGIT_RUN = re.compile(r'(?<![0-9])[0-9]+(?:%s{1,3}[0-9]+)+(?:%s{0,3}[Xx](?![A-Za-z0-9]))?(?![0-9])'
-                        % (_SEP_CLASS, _SEP_CLASS))
-_RUN_PART = re.compile(r'[0-9Xx]+|%s+' % _SEP_CLASS)
+_SEP_CLASS = r'[ \t\-./,_|~\u00b7\u30fb\u3001\u3002]'
+# An optional parenthesised leading group, ``(150)2328-7628``, joins like any other group.
+_DIGIT_RUN = re.compile(r'(?:\((?=[0-9]{3,4}\)))?(?<![0-9])[0-9]+(?:\)?%s{1,3}|\))[0-9]+'
+                        r'(?:%s{1,3}[0-9]+)*(?:%s{0,3}[Xx](?![A-Za-z0-9]))?(?![0-9])'
+                        % (_SEP_CLASS, _SEP_CLASS, _SEP_CLASS))
+_RUN_PART = re.compile(r'[0-9Xx]+|[)%s]+' % _SEP_CLASS[1:-1])
 
 
 def _window_ok(groups, separators):
@@ -416,6 +465,9 @@ def _window_ok(groups, separators):
 def _join_windows(match):
     """View pieces for one digit-group run with every phone/ID-shaped window joined."""
     run, base = match.group(0), match.start()
+    paren = run.startswith('(')
+    if paren:
+        run, base = run[1:], base + 1
     groups, seps = [], []   # (text, start, end) relative to the run
     for part in _RUN_PART.finditer(run):
         target = groups if part.group(0)[0] in '0123456789Xx' else seps
@@ -426,6 +478,7 @@ def _join_windows(match):
         groups[-2:] = [(groups[-2][0] + groups[-1][0], groups[-2][1], groups[-1][2])]
         check_letter_sep = seps.pop()
     dropped = set()
+    joined_starts = set()
     i = 0
     while i < len(groups):
         total, joined_at = 0, None
@@ -442,12 +495,19 @@ def _join_windows(match):
             continue
         for sep in seps[i:joined_at]:
             dropped.update(range(sep[1], sep[2]))
+        joined_starts.add(i)
         if check_letter_sep and joined_at == len(groups) - 1:
             dropped.update(range(check_letter_sep[1], check_letter_sep[2]))
         i = joined_at + 1
     if not dropped:
         return None
-    return [(c, base + k, base + k + 1) for k, c in enumerate(run) if k not in dropped]
+    pieces = [(c, base + k, base + k + 1) for k, c in enumerate(run) if k not in dropped]
+    if paren:
+        if 0 not in joined_starts:
+            return None   # "(150)" was not part of a joined number; leave the run alone
+        first = pieces[0]
+        pieces[0] = (first[0], base - 1, first[2])   # the "(" is redacted with the first digit
+    return pieces
 
 
 def _join_digit_groups(builder):
@@ -458,6 +518,112 @@ def _join_digit_groups(builder):
             return None
         return _join_windows(match)
     return _substitute(builder, _DIGIT_RUN.finditer, decode)[0]
+
+
+# Mainland country code in front of a mobile number: +86 / 0086 / (+86) / (86).
+_COUNTRY_PHONE = re.compile(
+    r'(?<![0-9A-Za-z+])(?:\+86|0086|\((?:\+|00)?86\))[ \t\-.]{0,3}(1[3-9][0-9]{9})(?![0-9A-Za-z])')
+
+
+def _strip_country_code(builder):
+    """Drop a +86-style prefix in front of a (joined) mobile number.
+
+    The prefix is folded into the first digit's original span, so redaction
+    replaces "+86 138..." as a whole. Only runs on numbers already spelled as
+    exactly eleven mobile digits; landlines and other countries are untouched.
+    """
+    def decode(match, _text):
+        digits = match.start(1)
+        pieces = [(match.group(1)[0], match.start(), digits + 1)]
+        pieces += [(c, digits + k, digits + k + 1) for k, c in enumerate(match.group(1)) if k]
+        return pieces
+    return _substitute(builder, _COUNTRY_PHONE.finditer, decode)[0]
+
+
+# Chinese numerals that spell a single digit (no positional 十/百/千/万).
+_CN_DIGITS = {
+    '\u3007': '0', '零': '0', '一': '1', '幺': '1', '二': '2', '三': '3', '四': '4', '五': '5',
+    '六': '6', '七': '7', '八': '8', '九': '9',
+    '壹': '1', '贰': '2', '貳': '2', '叁': '3', '參': '3', '肆': '4', '伍': '5', '陆': '6', '陸': '6',
+    '柒': '7', '捌': '8', '玖': '9',
+}
+_CN_DIGIT_CLASS = '[0-9%s]' % ''.join(_CN_DIGITS)
+_CN_NUMERAL_RUN = re.compile(r'(?<!%s)%s+(?:[ \t\-]{1,3}%s+)*(?:[Xx](?![A-Za-z0-9]))?(?!%s)'
+                             % (_CN_DIGIT_CLASS, _CN_DIGIT_CLASS, _CN_DIGIT_CLASS, _CN_DIGIT_CLASS))
+
+
+def _convert_cn_numerals(builder):
+    """Spell digit-by-digit Chinese numerals (一三八…, 壹贰…, 〇) as ASCII digits.
+
+    Only a run that then spells exactly one mobile number or resident ID (same
+    length, prefix and grouping rules as the digit-group join) is converted, so
+    dates (二〇二六年), amounts (一千三百八十万) and short codes (一三八班) stay as
+    written. Each numeral maps 1:1 to its own original character.
+    """
+    def decode(match, _text):
+        run = match.group(0)
+        if not any(c in _CN_DIGITS for c in run):
+            return None
+        converted = ''.join(_CN_DIGITS.get(c, c) for c in run)
+        groups = re.findall(r'[0-9Xx]+', converted)
+        separators = re.findall(r'[ \t\-]+', converted)
+        if len(groups) > 1 and groups[-1] in ('X', 'x'):
+            groups[-2:] = [groups[-2] + groups[-1]]
+        if not _window_ok(groups, separators) and not (
+                len(groups) == 1 and _window_ok(list(groups[0]), [])):
+            return None
+        return [(c, match.start() + k, match.start() + k + 1) for k, c in enumerate(converted)]
+    return _substitute(builder, _CN_NUMERAL_RUN.finditer, decode)[0]
+
+
+# Spelled-out e-mail separators: "a at b dot com", "a(at)b(dot)com", "a [at] b [dot] com",
+# "a 艾特 b 点 com", "a @ b . com". Rewritten only when the whole thing spells one address.
+_OPEN = r'[(\[{<\u3010\u3014\u300c]'
+_CLOSE = r'[)\]}>\u3011\u3015\u300d]'
+_AT = (r'(?P<at>[ \t]*%s[ \t]*(?i:at)[ \t]*%s[ \t]*|[ \t]+(?i:at)[ \t]+|[ \t]*艾特[ \t]*|[ \t]*@[ \t]*)'
+       % (_OPEN, _CLOSE))
+_DOT = (r'(?:[ \t]*%s[ \t]*(?i:dot)[ \t]*%s[ \t]*|[ \t]+(?i:dot)[ \t]+|[ \t]*点[ \t]*|[ \t]*\.[ \t]*)'
+        % (_OPEN, _CLOSE))
+_LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?'
+_SPELLED_EMAIL = re.compile(
+    r'(?<![A-Za-z0-9._%%+\-])[A-Za-z0-9._%%+\-]{1,64}%s%s(?:%s%s){1,6}(?![A-Za-z0-9\-]|\.[A-Za-z0-9])'
+    % (_AT, _LABEL, _DOT, _LABEL), re.ASCII)
+_SEPARATOR_PART = re.compile(r'%s|%s' % (_AT.replace('?P<at>', ''), _DOT))
+
+
+def _rewrite_spelled_email(builder):
+    def decode(match, _text):
+        text = match.group(0)
+        at = match.group('at')
+        if '@' in at and not at.strip(' \t') == '@':
+            return None
+        local_end = match.start('at') - match.start()
+        tail = text[local_end:]
+        pieces, words, cursor = [], [], 0
+        for k, c in enumerate(text[:local_end]):
+            pieces.append((c, match.start() + k, match.start() + k + 1))
+        for part in _SEPARATOR_PART.finditer(tail):
+            if part.start() < cursor:
+                continue
+            core = part.group(0).strip(' \t')
+            if not core:
+                continue
+            for k in range(cursor, part.start()):
+                pieces.append((tail[k], match.start() + local_end + k, match.start() + local_end + k + 1))
+            symbol = '@' if not pieces or '@' not in ''.join(p[0] for p in pieces) else '.'
+            pieces.append((symbol, match.start() + local_end + part.start(),
+                           match.start() + local_end + part.end()))
+            words.append(core)
+            cursor = part.end()
+        for k in range(cursor, len(tail)):
+            pieces.append((tail[k], match.start() + local_end + k, match.start() + local_end + k + 1))
+        spelled = ''.join(p[0] for p in pieces)
+        if spelled == text or not re.fullmatch(r'[A-Za-z]{2,63}', spelled.rsplit('.', 1)[-1]):
+            return None
+        if words[0].lower() == 'at' and not any(w.lower() != '.' and w != '.' for w in words[1:]):
+            return None   # bare "look at example.com" is prose, not an address
+        return pieces
+    return _substitute(builder, _SPELLED_EMAIL.finditer, decode)[0]
 
 
 # (prefix, body length, body alphabet)
@@ -471,8 +637,24 @@ _SPLIT_PREFIXES = (
 )
 _SPLIT_START = re.compile(r'(?<![A-Za-z0-9_])(?:%s)' % '|'.join(re.escape(p) for p, _, _ in _SPLIT_PREFIXES))
 _MAX_GAP = 8
-_MAX_PIECES = 4
-_MIN_PIECE = 6   # every piece but the last; keeps prose such as "ghp_ followed by ..." out
+_MAX_PIECES = 6
+_MIN_PIECE = 4   # every piece but the last; keeps prose such as "ghp_ followed by ..." out
+
+
+def _gap_end(text, index, alphabet):
+    """End of one separator gap inside a split token, or ``index`` when there is none.
+
+    A gap is a run of blanks / line breaks, a shell line continuation (``\\``
+    then a line break), or one hyphen when hyphens are not part of the body.
+    """
+    end = index
+    if text[end] == '\\' and text[end + 1:end + 2] in ('\n', '\r'):
+        end += 1
+    elif text[end] == '-' and not alphabet.match('-'):
+        return end + 1
+    while end < len(text) and text[end] in ' \t\r\n' and end - index < _MAX_GAP:
+        end += 1
+    return end
 
 
 def _rejoin_split_tokens(builder):
@@ -490,9 +672,7 @@ def _rejoin_split_tokens(builder):
             if piece < _MIN_PIECE or len(gaps) + 1 >= _MAX_PIECES:
                 break
             piece = 0
-            gap_end = index
-            while gap_end < len(text) and text[gap_end] in ' \t\r\n' and gap_end - index < _MAX_GAP:
-                gap_end += 1
+            gap_end = _gap_end(text, index, alphabet)
             if gap_end == index or gap_end >= len(text) or not alphabet.match(text, gap_end):
                 break
             gaps.append((index, gap_end))
@@ -532,6 +712,8 @@ def detection_view(text):
         changed |= step
         builder, step = _substitute(builder, _PERCENT_RUN.finditer, _decode_percent)
         changed |= step
+        builder, step = _substitute(builder, _JSON_UNICODE_RUN.finditer, _decode_json_unicode)
+        changed |= step
         regions = _armor_regions(''.join(builder.chars))
         builder, step = _substitute(builder, _BASE64_RUN.finditer, _decode_base64_factory(regions))
         changed |= step
@@ -541,7 +723,10 @@ def detection_view(text):
     else:
         raise NormalizationRefused('too many encoding layers')
     builder = _canonical_armor(builder)
+    builder = _convert_cn_numerals(builder)
     builder = _join_digit_groups(builder)
+    builder = _strip_country_code(builder)
+    builder = _rewrite_spelled_email(builder)
     builder = _rejoin_split_tokens(builder)
     _limit(builder, text)
     return DetectionView(text, builder.chars, builder.starts, builder.ends)
