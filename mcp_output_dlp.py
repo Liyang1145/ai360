@@ -185,8 +185,10 @@ class OutputDlp:
         if mode == "withhold":
             raise Withheld(DLP_SECRET_WITHHELD)
         redacted = self._redactor.classify(chunk)
-        if redacted in failures:
+        if redacted in (C.TIMEOUT, C.UNAVAILABLE):
             raise Withheld(DLP_UNAVAILABLE)
+        # ERROR from the redactor means scan_redaction refused this text
+        # (incomplete key block, ambiguous boundary, source code, residue).
         if (type(redacted) is not tuple or len(redacted) != 2 or type(redacted[0]) is not str
                 or type(redacted[1]) is not int or redacted[1] < 1):
             raise Withheld(DLP_REDACTION_FAILED)
