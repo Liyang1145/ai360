@@ -91,7 +91,9 @@ _ACTIONS = {"paste": "粘贴", "send": "发送", "file": "上传文件"}
 
 
 def label_for(category):
-    return _LABELS.get(category, "受限内容")
+    label = _LABELS.get(category, "受限内容")
+    # 中英混排：西文开头的标签与前面的“检测到”之间留一个空格。
+    return " " + label if label[0].isascii() else label
 
 
 def extension_id_from_key(public_key_b64):
