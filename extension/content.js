@@ -6,8 +6,9 @@
  *   2. 拖放文件、通过 <input type="file"> 选择文件；
  *   3. 发送（回车、点击发送按钮、表单提交）。
  *
- * 放行时由本脚本重新执行原动作（插入文本 / 重新派发事件 / 点击按钮）。重新派发的事件
- * isTrusted 为 false，本脚本不再拦截它们。站点选择器见 config.js，可能随改版失效。
+ * 放行时由本脚本在 release() 内同步重新执行原动作（插入文本 / 重新派发事件 / 点击按钮），
+ * 期间产生的事件不再被拦截。键盘、点击、粘贴只拦截浏览器标记为 isTrusted 的用户操作；
+ * 文件选择与拖放不论来源一律检查。站点选择器见 config.js，可能随改版失效。
  *
  * 界面使用 Shadow DOM，所有文本均通过 textContent 写入，不使用 innerHTML。
  * 内容脚本不持有配对令牌，也不把被检查的内容写入任何存储。
@@ -275,7 +276,7 @@
       if (files.length) {
         if (!(await checkFiles(files))) return;
         composer.focus();
-        composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transferOf(files), bubbles: true, cancelable: true }));
+        release(() => composer.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transferOf(files), bubbles: true, cancelable: true })));
         return;
       }
       const outcome = await decide('paste', { text });
@@ -288,7 +289,8 @@
   }, true);
 
   window.addEventListener('drop', async (event) => {
-    if (!event.isTrusted || !event.dataTransfer) return;
+    // 文件类事件不看 isTrusted：只放过本脚本自己在 release() 中重新派发的那一次。
+    if (releasing || !event.dataTransfer) return;
     const files = Array.from(event.dataTransfer.files || []);
     if (!files.length) return;
     event.preventDefault();
@@ -298,9 +300,9 @@
     try {
       if (!(await checkFiles(files))) return;
       const target = event.target && event.target.isConnected ? event.target : document.body;
-      target.dispatchEvent(new DragEvent('drop', {
+      release(() => target.dispatchEvent(new DragEvent('drop', {
         dataTransfer: transferOf(files), bubbles: true, cancelable: true, clientX: event.clientX, clientY: event.clientY,
-      }));
+      })));
     } finally {
       busy = false;
     }
@@ -309,11 +311,11 @@
   // 文件选择框：先吞掉原生的 input/change，检查通过后再重新派发。
   window.addEventListener('input', (event) => {
     const t = event.target;
-    if (event.isTrusted && t instanceof HTMLInputElement && t.type === 'file') event.stopImmediatePropagation();
+    if (!releasing && t instanceof HTMLInputElement && t.type === 'file') event.stopImmediatePropagation();
   }, true);
   window.addEventListener('change', async (event) => {
     const input = event.target;
-    if (!event.isTrusted || !(input instanceof HTMLInputElement) || input.type !== 'file') return;
+    if (releasing || !(input instanceof HTMLInputElement) || input.type !== 'file') return;
     const files = Array.from(input.files || []);
     if (!files.length) return;
     event.stopImmediatePropagation();
@@ -322,8 +324,10 @@
       input.value = '';
       return;
     }
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    release(() => {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
   }, true);
 
   window.addEventListener('keydown', (event) => {
