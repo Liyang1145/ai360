@@ -154,6 +154,7 @@
   function dialog(result, kind) {
     return new Promise((resolve) => {
       const root = shadow();
+      root.querySelectorAll('.toast').forEach((n) => n.remove());
       const options = V.choices(result, kind);
       const previous = document.activeElement;
       const close = (choice) => {
