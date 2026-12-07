@@ -5,6 +5,10 @@
 Claude Code、Codex 等支持 MCP 的 Agent 宿主可以直接把它当作工具服务器启动；
 每一次 `tools/call` 都会走现有的网关决策路径（allow / deny / review、SQLite 审计、防重放）。
 
+**代理模式**：加上 `--proxy-config proxy.json`，它还能站在其他 MCP 服务器前面，
+把上游工具以 `<服务器>__<工具>` 的名字转发，并做工具描述哈希固定和返回内容 DLP，
+见 [`docs/mcp-proxy.md`](mcp-proxy.md)。
+
 另附一个可选的 Claude Code `PreToolUse` 钩子 `hooks/ai360_pretool_hook.py`，
 用同一套策略对 Claude Code 的**原生工具**（Read、Bash）做事前检查。
 
@@ -155,6 +159,7 @@ tool_timeout_sec = 30
 | `--adapter-id` | `AI360_ADAPTER_ID` | `ai360-mcp-stdio` | 适配器标识；与上两项一起决定防重放作用域，需保持稳定 |
 | `--db` | `AI360_SQLITE_DB` | `data/ai360_security.sqlite3` | SQLite 审计库 |
 | `--init-db` | — | 关 | 启动前显式初始化审计库 |
+| `--proxy-config` | `AI360_MCP_PROXY_CONFIG` | 无 | 代理模式配置，见 `docs/mcp-proxy.md`；配置或固定记录无效时退出码 2 |
 
 身份参数无效时进程以退出码 2 结束，且 stdout 不输出任何内容。日志只写 stderr
 （每次调用一行：工具名、决策、状态、审计请求 ID；不记录资源名）。
@@ -185,6 +190,7 @@ tool_timeout_sec = 30
 ## 7. 已知限制
 
 - 工具仍是模拟执行器（`controlled_executor.simulate_operation`），接入真实资源需要另行实现受控执行器。
+  代理模式下真实执行由上游 MCP 服务器完成，限制见 `docs/mcp-proxy.md` 第 9 节。
 - MCP 只能管住经过它的调用；Agent 宿主的原生工具需要钩子或宿主自身的权限配置来约束。
   钩子目前只映射 Read 与 Bash，且不写审计。
 - 每次调用都会在网关的进程内登记一个业务操作句柄，长时间运行的会话内存会缓慢增长（每次调用一个小对象）。

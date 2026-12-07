@@ -48,7 +48,7 @@ from agent_request import AgentIntent, GatewayResult, valid_id  # noqa: E402
 from execution_runtime import configured_path  # noqa: E402
 from sqlite_store import SQLiteSecurityStore  # noqa: E402
 from tool_gateway import ToolGateway  # noqa: E402
-from tool_registry import MockToolRegistry, default_mock_tools  # noqa: E402
+from tool_registry import MockToolDefinition, MockToolRegistry, default_mock_tools  # noqa: E402
 
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -58,6 +58,7 @@ SERVER_VERSION = "0.1.0"
 MAX_MESSAGE_BYTES = 1 << 20  # one JSON-RPC message per line, at most 1 MiB
 
 AGENT_ENV = "AI360_AGENT_ID"
+PROXY_CONFIG_ENV = "AI360_MCP_PROXY_CONFIG"
 SOURCE_ENV = "AI360_SOURCE_ID"
 ADAPTER_ENV = "AI360_ADAPTER_ID"
 DEFAULT_SOURCE_ID = "mcp-stdio"
@@ -189,12 +190,18 @@ class GatewaySession:
 
     def __init__(self, store: SQLiteSecurityStore, *, agent_id: str,
                  source_id: str = DEFAULT_SOURCE_ID, adapter_id: str = DEFAULT_ADAPTER_ID,
-                 tools: MockToolRegistry | None = None):
+                 tools: MockToolRegistry | None = None, extra_tool_names: tuple[str, ...] = ()):
         for label, value in (("agent_id", agent_id), ("source_id", source_id),
                              ("adapter_id", adapter_id)):
             if not valid_id(value):
                 raise ValueError(f"invalid {label}")
         self._store = store
+        if tools is None and extra_tool_names:
+            # Proxy mode: the administrator's pinned upstream tools are
+            # registered next to AI360's own tools. Whether a call is allowed
+            # is still decided by the Agent's policy (default: not listed = deny).
+            tools = MockToolRegistry(tuple(MockToolDefinition(name) for name in
+                                           (*_TOOL_DOCS, *extra_tool_names)))
         self._tools = tools if tools is not None else default_mock_tools()
         self._gateway = ToolGateway(store=store, tools=self._tools)
         # Stable adapter/principal/source => stable V2 event scope, so an
@@ -346,8 +353,9 @@ def _valid_request_id(value: object) -> bool:
 class McpStdioServer:
     """Sequential MCP protocol state machine. Transport-agnostic for tests."""
 
-    def __init__(self, session: GatewaySession, *, log=None):
+    def __init__(self, session: GatewaySession, *, log=None, proxy=None):
         self._session = session
+        self._proxy = proxy  # mcp_proxy.ProxyHub in proxy mode, else None
         self._log = log if log is not None else sys.stderr
         self._initialized = False
         self._protocol_version = PROTOCOL_VERSION
@@ -449,15 +457,19 @@ class McpStdioServer:
         print(f"[ai360-mcp] initialize client={_bounded_text(name, 64) or '?'} "
               f"protocol={self._protocol_version} agent={self._session.agent_id}", file=self._log)
         info = {"name": SERVER_NAME, "version": SERVER_VERSION}
+        instructions = ("本服务器的每次工具调用都经过 AI360 安全网关授权并写入审计。"
+                        "被拒绝或待审核的调用不会执行，返回 isError 与中文原因；"
+                        "请不要通过其他途径绕过被拒绝的操作。")
+        if self._proxy is not None:
+            instructions += ("名称形如 <服务器>__<工具> 的工具来自管理员登记的上游 MCP 服务器："
+                             "调用先经网关授权再转发，返回内容经过敏感信息检测，可能被脱敏或扣留。")
         if self._protocol_version >= "2025-06-18":
             info["title"] = SERVER_TITLE
         return {
             "protocolVersion": self._protocol_version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": info,
-            "instructions": ("本服务器的每次工具调用都经过 AI360 安全网关授权并写入审计。"
-                             "被拒绝或待审核的调用不会执行，返回 isError 与中文原因；"
-                             "请不要通过其他途径绕过被拒绝的操作。"),
+            "instructions": instructions,
         }
 
     @property
@@ -480,12 +492,19 @@ class McpStdioServer:
                 tool["title"] = doc.title
                 tool["outputSchema"] = OUTPUT_SCHEMA
             tools.append(tool)
+        if self._proxy is not None:
+            tools.extend(self._proxy.list_tools(self._protocol_version))
         return {"tools": tools}
 
     def _tools_call(self, params: dict, request_id: object) -> dict:
         name = params.get("name")
         if type(name) is not str:
             raise ProtocolError(INVALID_PARAMS, "Invalid params: 缺少工具名 name")
+        if self._proxy is not None and self._proxy.handles(name):
+            proxied = self._proxy.call(name, params.get("arguments"), request_id)
+            if proxied is None:
+                raise ProtocolError(INVALID_PARAMS, f"Unknown tool: {name[:100]}（工具未在网关登记）")
+            return proxied
         if not self._session.has_tool(name):
             raise ProtocolError(INVALID_PARAMS, f"Unknown tool: {name[:100]}（工具未在网关登记）")
         arguments = params.get("arguments")
@@ -550,6 +569,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="SQLite 安全审计库路径（默认读取 AI360_SQLITE_DB，否则 data/ai360_security.sqlite3）")
     parser.add_argument("--init-db", action="store_true",
                         help="启动前显式初始化审计库（管理员操作；已存在的 V3 库只做校验）")
+    parser.add_argument("--proxy-config", default=os.environ.get(PROXY_CONFIG_ENV),
+                        help=f"代理模式：上游 MCP 服务器配置 JSON（环境变量 {PROXY_CONFIG_ENV}），"
+                             "见 docs/mcp-proxy.md")
     return parser.parse_args(argv)
 
 
@@ -578,12 +600,37 @@ def main(argv: list[str] | None = None) -> int:
         # Keep serving: every call is then denied SQLITE_AUTHORITY_UNAVAILABLE.
         print(f"[ai360-mcp] 警告：审计库 {store.path} 不存在，所有工具调用将被拒绝；"
               "请先运行 python execution_runtime.py init 或使用 --init-db", file=sys.stderr)
+    proxy_config = None
+    extra_tools: tuple[str, ...] = ()
+    if args.proxy_config:
+        from mcp_proxy import pinned_gateway_tool_names
+        from mcp_tool_pinning import PinFileError, load_pins
+        from mcp_upstream import ProxyConfigError, load_proxy_config
+        try:
+            proxy_config = load_proxy_config(args.proxy_config)
+            extra_tools = pinned_gateway_tool_names(proxy_config, load_pins(proxy_config.pins_file))
+        except (ProxyConfigError, PinFileError) as exc:
+            print(f"[ai360-mcp] 代理配置无效：{exc}", file=sys.stderr)
+            return 2
     session = GatewaySession(store, agent_id=args.agent_id, source_id=args.source_id,
-                             adapter_id=args.adapter_id)
+                             adapter_id=args.adapter_id, extra_tool_names=extra_tools)
+    proxy = None
+    if proxy_config is not None:
+        from mcp_proxy import ProxyHub
+        try:
+            proxy = ProxyHub(proxy_config, session=session, builtin_tool_names=tuple(_TOOL_DOCS))
+        except Exception as exc:
+            print(f"[ai360-mcp] 代理初始化失败：{type(exc).__name__}", file=sys.stderr)
+            return 2
+        print(f"[ai360-mcp] 代理模式：{len(proxy_config.servers)} 个上游服务器，"
+              f"{len(extra_tools)} 个已固定工具", file=sys.stderr)
     try:
-        McpStdioServer(session).serve(sys.stdin.buffer, protocol_out)
+        McpStdioServer(session, proxy=proxy).serve(sys.stdin.buffer, protocol_out)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
+    finally:
+        if proxy is not None:
+            proxy.close()
     return 0
 
 
